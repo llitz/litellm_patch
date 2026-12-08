@@ -1,73 +1,39 @@
-diff --git a/litellm/router.py b/litellm/router.py
-index ae45a191c8..7c3c02195d 100644
---- a/litellm/router.py
-+++ b/litellm/router.py
-@@ -12833,16 +12833,35 @@ class Router:
-         max_input_tokens: Final = model_info.get("max_input_tokens")
-         return max_input_tokens if isinstance(max_input_tokens, int) else None
+diff --git a/litellm/router_rust/steps/precall.py b/litellm/router_rust/steps/precall.py
+index fcc778f9ed6..64e38bc4d77 100644
+--- a/litellm/router_rust/steps/precall.py
++++ b/litellm/router_rust/steps/precall.py
+@@ -201,6 +201,20 @@ def _max_input_tokens(registry: PreCallRegistry, model: str, deployment: Mapping
+     return max_input_tokens if isinstance(max_input_tokens, int) else None
  
-+    @staticmethod
-+    def _deployment_clamp_max_tokens(
-+        deployment: Mapping[str, object], request_kwargs: Mapping[str, object] | None
-+    ) -> bool:
-+        """Whether a deployment defers context enforcement to vLLM's clamp_max_tokens.
+ 
++def _clamp_max_tokens_enabled(deployment: Mapping[str, object], request: Mapping[str, object] | None) -> bool:
++    """Whether a deployment defers context enforcement to the backend's clamp_max_tokens.
 +
-+        A client-sent clamp_max_tokens overrides the deployment default, matching the
-+        precedence in ``_pre_call_checks``.
-+        """
-+        _clamp_client = (request_kwargs or {}).get("clamp_max_tokens")
-+        if _clamp_client is not None:
-+            return bool(_clamp_client)
-+        _litellm_params: Final = deployment.get("litellm_params", {}) or {}
-+        return bool(_litellm_params.get("clamp_max_tokens"))
++    A client-sent clamp_max_tokens overrides the deployment default. The generic
++    pre-call estimate has no chat template and over-counts these models, so
++    enforcing a declared window for them only produces false rejections.
++    """
++    client: Final = (request or {}).get("clamp_max_tokens")
++    if client is not None:
++        return bool(client)
++    params: Final = as_str_mapping(deployment.get("litellm_params")) or {}
++    return bool(params.get("clamp_max_tokens"))
 +
-     def _pre_call_checks_need_token_count(
--        self, model: str, healthy_deployments: Sequence[Mapping[str, object]]
-+        self, model: str, healthy_deployments: Sequence[Mapping[str, object]], request_kwargs: Mapping[str, object] | None = None
-     ) -> bool:
-         """Whether any healthy deployment declares a context window that a token count could exceed.
++
+ def _items(value: object) -> tuple[object, ...]:
+     """The items of a list, tuple or set; nothing for any other value."""
+     return tuple(value) if isinstance(value, list | tuple | set | frozenset) else ()  # pyright: ignore[reportUnknownArgumentType, reportUnknownVariableType]  # the items are read as objects
+@@ -317,7 +331,12 @@ class PreCallFacts:
+         self._messages: Final = messages
+         self._input: Final = input
+         self._has_input: Final = messages is not None or input is not None
+-        self._windows: Final = {id: _max_input_tokens(registry, self._model, records(id)) for id in self._candidates}
++        self._windows: Final = {
++            id: None
++            if _clamp_max_tokens_enabled(records(id), request)
++            else _max_input_tokens(registry, self._model, records(id))
++            for id in self._candidates
++        }
  
-         Resolves each deployment the way ``_pre_call_checks`` does, so one unmappable deployment
--        cannot hide a later one that does declare a limit.
-+        cannot hide a later one that does declare a limit. clamp_max_tokens deployments are skipped:
-+        their context window is enforced by the backend's own tokenizer, so counting for them is
-+        wasted work and would only produce a false over-estimate.
-         """
-         return any(
--            self._deployment_max_input_tokens(model, deployment) is not None for deployment in healthy_deployments
-+            self._deployment_max_input_tokens(model, deployment) is not None
-+            and not self._deployment_clamp_max_tokens(deployment, request_kwargs)
-+            for deployment in healthy_deployments
-         )
- 
-     async def _acount_pre_call_check_tokens(
-@@ -12862,7 +12881,7 @@ class Router:
-         if messages is None and input is None:
-             return None
-         try:
--            if not self._pre_call_checks_need_token_count(model, healthy_deployments):
-+            if not self._pre_call_checks_need_token_count(model, healthy_deployments, request_kwargs):
-                 return None
-             return await offload_token_count(self._count_pre_call_check_tokens)(
-                 messages=cast(list[dict[str, str]] | None, messages),  # cast-ok: forwarded to the sync counter
-@@ -12940,7 +12959,19 @@ class Router:
-                 model_info = self.get_router_model_info(deployment=deployment, received_model_name=model)
- 
-                 max_input_tokens = model_info.get("max_input_tokens") if isinstance(model_info, dict) else None
--                if isinstance(max_input_tokens, int) and has_countable_input:
-+                # clamp_max_tokens deployments: vLLM keeps the prompt whole and clamps the output
-+                # budget to the remaining headroom, so the backend's own tokenizer is the context
-+                # authority. The estimate below uses a generic encoding with no chat template and
-+                # over-counts for these models (false rejections), so skip it and let vLLM's 400
-+                # carry the authoritative count. Client-sent clamp_max_tokens overrides the
-+                # deployment default.
-+                _clamp_client = (request_kwargs or {}).get("clamp_max_tokens")
-+                _clamp_enabled = (
-+                    bool(_clamp_client)
-+                    if _clamp_client is not None
-+                    else bool(_litellm_params.get("clamp_max_tokens"))
-+                )
-+                if isinstance(max_input_tokens, int) and has_countable_input and not _clamp_enabled:
-                     if input_tokens is None:
-                         if skip_inline_token_count:
-                             return _returned_deployments
+     def _record(self, id: str) -> Mapping[str, object]:  # a deployment id
+         return self._records(id)

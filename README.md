@@ -1,13 +1,22 @@
 # litellm patches
 
 Local modifications to the [LiteLLM](https://github.com/BerriAI/litellm) proxy
-image (`ghcr.io/berriai/litellm-non_root:main-stable`), applied by mounting
-files into the container instead of maintaining a fork.
+image, delivered as diffs against the pinned upstream source plus a set of
+request-hook callbacks — no fork.
 
-**Compatibility: litellm v1.106.0.** Every patch below is a diff against the
-stock `v1.106.0` tag and was verified to apply cleanly to it. Per-item notes
-state the version each item was originally written and tested against; after an
-image upgrade, re-check each patch against the new stock source.
+Upstream consolidated its published images into one non-root image at v1.111.0
+(PR #43332): `ghcr.io/berriai/litellm` is now the non-root image (`USER
+65532:65532`, entrypoint `/app/docker-entrypoint.sh`) and
+`ghcr.io/berriai/litellm-non_root` stopped publishing after v1.110.4. Pin a
+bare `v<major>.<minor>.<patch>` tag of `berriai/litellm`; never build a patched
+image from a moving tag such as `main-stable`, which cannot be reconciled
+against version-specific diffs.
+
+**Compatibility: litellm v1.112.3.** Every patch below is a diff against the
+stock `v1.112.3` tag and was verified to apply cleanly to it with zero fuzz.
+Per-item notes state the version each item was originally written and tested
+against; after an image upgrade, re-check each patch against the new stock
+source.
 
 ## What's here
 
@@ -24,60 +33,49 @@ Two kinds of modification:
 
 | Patch | File modified | Base |
 |---|---|---|
-| `001-alias_token_count` | `litellm/router.py` | v1.97.0, re-verified on v1.106.0 |
-| `002-anthropic_vllm_passthrough_params` | `litellm/types/llms/anthropic.py` | v1.97.0, re-verified on v1.106.0 |
-| `003-clamp_max_tokens_pre_call_skip` | `litellm/router.py` | v1.100.0, re-verified on v1.106.0 |
-| `005-model_info_access_groups` | `litellm/proxy/proxy_server.py` | v1.102.1, re-verified on v1.106.0 |
+| `002-anthropic_vllm_passthrough_params` | `litellm/types/llms/anthropic.py` | v1.97.0, re-verified on v1.112.3 |
+| `003-clamp_max_tokens_pre_call_skip` | `litellm/router_rust/steps/precall.py` | v1.100.0, re-verified on v1.112.3 |
 
-**Four patches.** Each applies cleanly to pristine stock `v1.106.0` on its own.
-001 and 003 both touch `litellm/router.py` but in disjoint regions (the
-`/v1/models` token-limit lookup vs the pre-call-check helpers), so they do not
-conflict; apply **001 before 003** (003's diff context is cut against the
-001-applied file, so out-of-order application still yields identical source but
-may leave a `router.py.orig` backup). 002 and 005 each touch their own file.
-Apply the subset you need.
+**Two patches.** Each applies cleanly to pristine stock `v1.112.3` on its own,
+and they touch different files, so there is no required order: applying them in
+either sequence produces byte-identical source. Apply the subset you need.
 
-`004-hosted_vllm_keep_reasoning_content` was retired: upstream PR #43599
-(commit `657bb777fa`, shipped in v1.106.0) keeps string `reasoning_content` on
-replayed assistant messages, which is what that patch did.
+Three earlier patches are retired because upstream absorbed them:
 
-`005-model_info_access_groups` fixes `/model/info` and `/v1/model/info`
-returning `{"data": []}` for a key whose model access comes only from DB-backed
-team access groups — the team's `models` names the group and the grants live in
-`LiteLLM_AccessGroupTable.access_model_names` — while `/v1/models` lists the
-granted models correctly. The v1 helper `_get_v1_model_info_allowed_model_names`
-duplicates the `/v1/models` resolver `get_available_models_for_user` but omits
-DB access-group resolution, so the allowlist contains no deployable model name
-and every deployment is filtered out. The patch makes the helper async, gives it
-`prisma_client` / `user_api_key_cache` / `proxy_logging_obj` parameters and
-delegates the restricted-caller branch to that same resolver, so the two
-endpoints agree by construction; unrestricted callers keep the `None`
-short-circuit and incur no DB round-trip. Upstream fix BerriAI/litellm#41808
-(issue #41730) is open/unmerged as of 2026-09-25 — drop the patch once it lands
-in the image's litellm version.
+- `001-alias_token_count` — commit `0a81c6d3a8e` resolves `model_group_alias`
+  to its target group at the caller that builds the `/v1/models` entry, so
+  alias rows publish the target's token limits without a local patch.
+- `004-hosted_vllm_keep_reasoning_content` — PR #43599 (commit `657bb777fa`,
+  shipped in v1.106.0) keeps string `reasoning_content` on replayed assistant
+  messages.
+- `005-model_info_access_groups` — commit `bdd80781f27` (PR #32599) added
+  `_get_v1_model_info_allowed_model_names_with_access_groups`, which delegates
+  the restricted-caller branch of `/model/info` to
+  `get_available_models_for_user`, the same resolver `/v1/models` uses, so DB
+  access-group grants are expanded in both listings.
 
 To build a patched tree:
 
-    git clone --depth 1 --branch v1.106.0 https://github.com/BerriAI/litellm
+    git clone --depth 1 --branch v1.112.3 https://github.com/BerriAI/litellm
     cd litellm
-    git apply /path/to/patches/001-alias_token_count/alias_token_count.diff
     git apply /path/to/patches/002-anthropic_vllm_passthrough_params/anthropic_vllm_passthrough_params.diff
     git apply /path/to/patches/003-clamp_max_tokens_pre_call_skip/clamp_max_tokens_pre_call_skip.diff
-    git apply /path/to/patches/005-model_info_access_groups/model_info_access_groups.diff
 
-`patch -p1` works equivalently. Then mount the resulting files read-only over
-their module paths (see below).
+`patch -p1 -F0` works equivalently, and `-F0` (zero fuzz) is the stricter check:
+it fails rather than silently accepting drifted context. Then either mount the
+resulting files read-only over their module paths (see Mounting) or apply the
+diffs at image build time so the image tag itself pins what was patched.
 
 ## callbacks/
 
 | Callback | Problem it fixes | Base |
 |---|---|---|
-| `001_zai_thinking_fix` | `thinking` / `reasoning_effort` dropped for Z.AI models | v1.97.0 |
-| `002_team_prompt_params` | per-team system prompt injection + parameter locking | v1.98.0 |
-| `003_usage_details_patch` | `cached_tokens` lost on live streaming usage | v1.98.x, verified v1.106.0 |
-| `004_cache_hit_usage_details` | usage details lost on cache-hit stream replay | v1.100.0, verified v1.106.0 |
-| `005_chatgpt_session_affinity` | ChatGPT prompt cache never hits: per-request random `session_id` shard | v1.102.1, verified v1.106.0 |
-| `006_catalog_fix` | Provider catalog advertises models the subscription backends reject; `openai/*` wildcard expands to phantom models | v1.102.1, verified v1.106.0 |
+| `001_zai_thinking_fix` | `thinking` / `reasoning_effort` dropped for Z.AI models | v1.97.0, verified v1.112.3 |
+| `002_team_prompt_params` | per-team system prompt injection + parameter locking | v1.98.0, verified v1.112.3 |
+| `003_usage_details_patch` | `cached_tokens` lost on live streaming usage | v1.98.x, verified v1.112.3 |
+| `004_cache_hit_usage_details` | usage details lost on cache-hit stream replay | v1.100.0, verified v1.112.3 |
+| `005_chatgpt_session_affinity` | ChatGPT prompt cache never hits: per-request random `session_id` shard | v1.102.1, verified v1.112.3 |
+| `006_catalog_fix` | Provider catalog advertises models the subscription backends reject; `openai/*` wildcard expands to phantom models | v1.102.1, verified v1.112.3 |
 
 `003` and `004` are complementary: 003 covers the live streaming path (usage
 arriving from the provider), 004 the cache-hit replay path (usage rebuilt from
@@ -100,37 +98,44 @@ the deployed image.
 source and needs no mount beyond `/app/callbacks/`. Litellm's bundled
 provider catalog (`litellm.model_cost`, `litellm.models_by_provider`)
 advertises every model a provider *could* serve, so subscription-gated
-backends surface phantom entries: the ChatGPT Codex backend rejects
-several `chatgpt/` entries (400 "not supported when using Codex"), the
-z.ai coding endpoint rejects `zai/glm-5-code` (error 1220), and an
-`openai/*` wildcard key expands to ~201 public-API entries this
-deployment never serves. Wildcard deployments enrich `/model/info` from
-these structures, so phantoms show up as "available" and then fail on
-every real request. The callback prunes the known-dead entries
-(`DEAD_BY_PROVIDER`) at import time and empties the `openai` provider
-set, so each provider wildcard advertises only models the plan actually
-serves; only models dead on *every* plan are listed, and pricing is
-untouched (deployment costs ride on `litellm_params`). The handle is a
-no-op `CustomLogger` instance — the callback loader requires one.
-Re-check `DEAD_BY_PROVIDER` after image upgrades or plan changes. Enable
-it with the registration line in "Deploying callbacks" below and
-restart; see `callbacks/006_catalog_fix/README.md` for the verification
-recipe.
+backends surface phantom entries: the ChatGPT Codex backend rejects several
+`chatgpt/` entries (400 "not supported when using Codex"), the z.ai coding
+endpoint rejects some `zai/` entries (error 1220), and an `openai/*` wildcard
+key expands to the public-API catalog this deployment never serves. Wildcard
+deployments enrich `/model/info` from these structures, so phantoms show up as
+"available" and then fail on every real request. The callback prunes the
+known-dead entries (`DEAD_BY_PROVIDER`) at import time and empties the `openai`
+provider set, so each provider wildcard advertises only models the plan
+actually serves; only models dead on *every* plan are listed, and pricing is
+untouched (deployment costs ride on `litellm_params`). The handle is a no-op
+`CustomLogger` instance — the callback loader requires one. The bundled catalog
+changes with every release, so re-check `DEAD_BY_PROVIDER` after image
+upgrades or plan changes: upstream may add entries (new phantoms to prune),
+remove them, or start serving one you pruned. Enable it with the registration
+line in "Deploying callbacks" below and restart; see
+`callbacks/006_catalog_fix/README.md` for the verification recipe.
 
 ## Mounting
 
-Site-packages path depends on the image's Python version; adjust as needed.
+The site-packages path embeds the image's Python version; derive it from the
+image rather than hardcoding it, because a stale path silently becomes a
+directory mount instead of a file. To resolve it:
+
+    docker run --rm --entrypoint /app/.venv/bin/python <image> \
+      -c 'import litellm, os; print(os.path.dirname(litellm.__file__))'
 
     volumes:
-      - ./litellm/router.py:/app/.venv/lib/python3.13/site-packages/litellm/router.py:ro
       - ./litellm/types/llms/anthropic.py:/app/.venv/lib/python3.13/site-packages/litellm/types/llms/anthropic.py:ro
-      - ./litellm/proxy/proxy_server.py:/app/.venv/lib/python3.13/site-packages/litellm/proxy/proxy_server.py:ro
+      - ./litellm/router_rust/steps/precall.py:/app/.venv/lib/python3.13/site-packages/litellm/router_rust/steps/precall.py:ro
       - ./callbacks/:/app/callbacks/:ro
 
 Mounted files take effect on container start — restart the proxy after changing
 them. Mounts shadow the image's files entirely: after pulling a new image,
 re-check each patch still applies, or drop the mount if upstream fixed the
-issue.
+issue. If you clear `__pycache__` entries for patched modules, match the
+bytecode tag to the image's own Python (e.g. `cpython-313`). When patching in a
+Dockerfile as root, restore ownership to the image's runtime user (`65532:65532`
+on current images) so the container can still read what you wrote.
 
 ## Deploying callbacks
 

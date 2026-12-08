@@ -40,9 +40,14 @@ from litellm.integrations.custom_logger import CustomLogger
 # provider -> list of "<provider>/<model>" catalog keys the subscription backends
 # reject on every plan.
 DEAD_BY_PROVIDER: dict[str, list[str]] = {
-    # Codex backend rejects these (400 "not supported when using Codex"), probed
-    # 2026-08-28. The served gpt-5.5 / gpt-5.6-* / gpt-6-astra family is NOT
-    # listed here — those are real deployments, not catalog phantoms.
+    # Codex backend rejects these, probed 2026-08-28 (400 "not supported when
+    # using Codex") and 2026-11-01 (404 model_not_found "not supported when using
+    # Codex with a ChatGPT account" for the last three). The served names
+    # (gpt-5.5, gpt-5.6-luna/sol/terra, gpt-6-astra, gpt-6-luna, gpt-6-sol,
+    # gpt-6.1-sol, gpt-6.1-terra, gpt-6.2-astra, gpt-6.2-sol) are NOT listed
+    # here — those are real deployments, not catalog phantoms. The subscription
+    # plan serves the plain X.X-<name> shape only; the -law / -rosalind
+    # modifier variants are not entitled and 400.
     "chatgpt": [
         "chatgpt/gpt-5.1-codex-max",
         "chatgpt/gpt-5.1-codex-mini",
@@ -54,11 +59,23 @@ DEAD_BY_PROVIDER: dict[str, list[str]] = {
         "chatgpt/gpt-5.3-instant",
         "chatgpt/gpt-5.4",
         "chatgpt/gpt-5.4-pro",
+        # 404 model_not_found on 2026-11-01; still present in the bundled
+        # catalog, so the chatgpt wildcard would advertise them as available.
+        "chatgpt/gpt-6-astra-law",
+        "chatgpt/gpt-6-rosalind",
+        "chatgpt/gpt-rosalind-discovery",
+        # v1.112.3 added this modifier variant of the served gpt-6.2-astra;
+        # probed 400 ("not supported when using Codex") on 2026-12-08.
+        "chatgpt/gpt-6.2-astra-law",
     ],
-    # z.ai coding endpoint rejects this (1220 no permission), MAX and LITE both,
-    # probed 2026-09-24.
+    # z.ai coding endpoint rejects these (1220 no permission / 400), MAX and LITE
+    # both: probed 2026-09-24 (glm-5-code) and 2026-12-08 for the three the
+    # v1.112.3 catalog advertises but the plan does not serve.
     "zai": [
         "zai/glm-5-code",
+        "zai/glm-5v-turbo",
+        "zai/glm-flash-latest",
+        "zai/glm-latest",
     ],
 }
 

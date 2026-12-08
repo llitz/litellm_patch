@@ -1,12 +1,12 @@
 diff --git a/litellm/types/llms/anthropic.py b/litellm/types/llms/anthropic.py
-index f0b5a1bb84..5385530fe2 100644
+index 01ed131096d..59204e83a66 100644
 --- a/litellm/types/llms/anthropic.py
 +++ b/litellm/types/llms/anthropic.py
-@@ -429,6 +429,13 @@ class AnthropicMessagesRequestOptionalParams(TypedDict, total=False):
+@@ -482,6 +482,13 @@ class AnthropicMessagesRequestOptionalParams(TypedDict, total=False):
      output_config: AnthropicOutputConfig | None  # Configuration for Claude's output behavior
-     cache_control: dict[str, Any] | None  # Automatic prompt caching
+     cache_control: dict[str, object] | None  # Automatic prompt caching
      reasoning_effort: str | None
-+    chat_template_kwargs: dict[str, Any] | None
++    chat_template_kwargs: dict[str, object] | None
 +    enable_thinking: bool | None
 +    preserve_thinking: bool | None
 +    thinking_token_budget: int | None
@@ -14,5 +14,5 @@ index f0b5a1bb84..5385530fe2 100644
 +    presence_penalty: float | None
 +    repetition_penalty: float | None
      safeguards: ReadOnly[list[dict[str, object]] | None]
- 
- 
+     service_tier: ReadOnly[str | None]
+     thread: ReadOnly[AnthropicMessageThread | None]
